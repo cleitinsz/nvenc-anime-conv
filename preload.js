@@ -1,6 +1,8 @@
 const { contextBridge, ipcRenderer } = require("electron");
 
 contextBridge.exposeInMainWorld("api", {
+  platform: process.platform,
+
   selectFolder:       ()       => ipcRenderer.invoke("select-folder"),
   selectOutputFolder: ()       => ipcRenderer.invoke("select-output-folder"),
   scanFolder:      (folder)  => ipcRenderer.invoke("scan-folder", folder),

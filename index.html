@@ -41,6 +41,12 @@
 <script type="text/babel">
 const { useState, useEffect, useRef, useCallback, useMemo } = React;
 
+// Diferenças por sistema (mesma regra de src/utils/encoders.js no processo principal)
+const IS_MAC       = window.api.platform === "darwin";
+const GPU_ENCODER  = IS_MAC ? "videotoolbox" : "nvenc";
+const GPU_CQ_LABEL = IS_MAC ? "Q" : "CQ";
+const FILE_MANAGER = IS_MAC ? "Finder" : "Explorer";
+
 const TRANSLATIONS = {
   ptBR: {
     appName: "NVENC ANIME",
@@ -85,11 +91,13 @@ const TRANSLATIONS = {
     resWarning: "⚠ Arquivos HEVC também serão convertidos.",
 
     jobsNoteNVENC: "⚠ Máx. consumer NVIDIA: 3",
+    jobsNoteVT: "2–3 jobs aproveitam melhor o chip",
     jobsNoteCPU: "⚠ CPU: recomendado 1 job",
 
     cqHDLabel: "1080p+",
     cqSDLabel: "720p–",
     cqNoteNVENC: "Menor = melhor qualidade",
+    cqNoteVT: "Maior = melhor qualidade (1–100)",
     cqNoteCPU: "Menor = melhor · escala 1–51",
 
     presetFaster: "Rápido",
@@ -129,7 +137,7 @@ const TRANSLATIONS = {
     statNoGainSub:     "output ≥ original",
     statRetries:       "RETRIES AUTO.",
     statRetriesSub:    "transitórios",
-    quarantineCardTitle: "Clique para abrir _quarantine no Explorer",
+    quarantineCardTitle: `Clique para abrir _quarantine no ${FILE_MANAGER}`,
 
     statTotal: "TOTAL",
     statConverted: "CONVERTIDOS",
@@ -269,11 +277,13 @@ const TRANSLATIONS = {
     resWarning: "⚠ HEVC files will also be converted.",
 
     jobsNoteNVENC: "⚠ Max consumer NVIDIA: 3",
+    jobsNoteVT: "2–3 jobs make better use of the chip",
     jobsNoteCPU: "⚠ CPU: 1 job recommended",
 
     cqHDLabel: "1080p+",
     cqSDLabel: "720p–",
     cqNoteNVENC: "Lower = better quality",
+    cqNoteVT: "Higher = better quality (1–100)",
     cqNoteCPU: "Lower = better · scale 1–51",
 
     presetFaster: "Fastest",
@@ -313,7 +323,7 @@ const TRANSLATIONS = {
     statNoGainSub:     "output ≥ source",
     statRetries:       "AUTO-RETRIES",
     statRetriesSub:    "transient errors",
-    quarantineCardTitle: "Click to open _quarantine in Explorer",
+    quarantineCardTitle: `Click to open _quarantine in ${FILE_MANAGER}`,
 
     statTotal: "TOTAL",
     statConverted: "CONVERTED",
@@ -723,9 +733,10 @@ function StatCard({label,value,sub,color="var(--text)",onClick,title}) {
   );
 }
 
-// CQ/CRF padrão por encoder + perfil
+// Qualidade padrão por encoder + perfil (videotoolbox: escala invertida, maior = melhor)
 const ENCODER_PROFILE_CQ = {
   nvenc: { anime: {cqHD:28,cqSD:26}, liveaction: {cqHD:24,cqSD:22} },
+  videotoolbox: { anime: {cqHD:65,cqSD:68}, liveaction: {cqHD:71,cqSD:74} },
   cpu:   { anime: {cqHD:20,cqSD:18}, liveaction: {cqHD:18,cqSD:16} },
 };
 
@@ -757,7 +768,7 @@ function SettingsPanel({cfg,onChange,onSelectFolder,onSelectOutputFolder,onStart
   function set(k,v){onChange({...cfg,[k]:v});}
 
   function setProfile(p) {
-    const cq = ENCODER_PROFILE_CQ[cfg.encoder||"nvenc"][p];
+    const cq = ENCODER_PROFILE_CQ[cfg.encoder||GPU_ENCODER][p];
     onChange({...cfg, profile:p, ...cq});
   }
 
@@ -786,11 +797,13 @@ function SettingsPanel({cfg,onChange,onSelectFolder,onSelectOutputFolder,onStart
   ];
 
   const disabled  = running||scanning;
-  const isCPU     = (cfg.encoder||"nvenc") === "cpu";
+  const isCPU     = (cfg.encoder||GPU_ENCODER) === "cpu";
+  const isVT      = !isCPU && GPU_ENCODER === "videotoolbox";
   const presets   = isCPU ? CPU_PRESETS : NVENC_PRESETS;
   const presetKey = isCPU ? "cpuPreset" : "preset";
-  const cqLabel   = isCPU ? "CRF" : "CQ";
-  const cqNote    = isCPU ? t("cqNoteCPU") : t("cqNoteNVENC");
+  const cqLabel   = isCPU ? "CRF" : GPU_CQ_LABEL;
+  const cqNote    = isCPU ? t("cqNoteCPU") : isVT ? t("cqNoteVT") : t("cqNoteNVENC");
+  const cqMax     = isVT ? 100 : 51;
 
   const optionBtn = (active, onClick, label, desc, dis=disabled) => (
     <button className="btn" onClick={()=>!dis&&onClick()} disabled={dis} style={{
@@ -832,8 +845,8 @@ function SettingsPanel({cfg,onChange,onSelectFolder,onSelectOutputFolder,onStart
 
         <SideSection title={t("sectionEncoder")}>
           <div style={{display:"flex",gap:4,marginBottom:4,marginTop:2}}>
-            {[["nvenc","⚡ GPU","NVENC"],["cpu","🖥 CPU","x265"]].map(([enc,icon,sub])=>{
-              const active=(cfg.encoder||"nvenc")===enc;
+            {[[GPU_ENCODER,"⚡ GPU",IS_MAC?"APPLE":"NVENC"],["cpu","🖥 CPU","x265"]].map(([enc,icon,sub])=>{
+              const active=(cfg.encoder||GPU_ENCODER)===enc;
               return (
                 <button key={enc} className="btn" onClick={()=>!disabled&&setEncoder(enc)} disabled={disabled} style={{
                   flex:1,padding:"7px 4px",borderRadius:6,
@@ -924,15 +937,18 @@ function SettingsPanel({cfg,onChange,onSelectFolder,onSelectOutputFolder,onStart
             ))}
           </div>
           <div style={{fontSize:9,color:"var(--muted)"}}>
-            {isCPU ? t("jobsNoteCPU") : t("jobsNoteNVENC")}
+            {isCPU ? t("jobsNoteCPU") : isVT ? t("jobsNoteVT") : t("jobsNoteNVENC")}
           </div>
         </SideSection>
 
-        <SideSection title={isCPU ? t("sectionPresetCPU") : t("sectionPresetNVENC")} defaultOpen={false}>
-          {presets.map(([p,desc])=>optionBtn(cfg[presetKey]===p, ()=>set(presetKey,p), p, desc, running))}
-        </SideSection>
+        {/* VideoToolbox não tem presets de velocidade nem escolha de GPU */}
+        {!isVT && (
+          <SideSection title={isCPU ? t("sectionPresetCPU") : t("sectionPresetNVENC")} defaultOpen={false}>
+            {presets.map(([p,desc])=>optionBtn(cfg[presetKey]===p, ()=>set(presetKey,p), p, desc, running))}
+          </SideSection>
+        )}
 
-        {!isCPU && (
+        {!isCPU && !isVT && (
           <SideSection title={t("sectionGPU")} defaultOpen={false}>
             {[0,1].map(g=>optionBtn(cfg.gpu===g, ()=>set("gpu",g), `GPU ${g}`, null, running))}
           </SideSection>
@@ -947,7 +963,7 @@ function SettingsPanel({cfg,onChange,onSelectFolder,onSelectOutputFolder,onStart
                   style={{background:"var(--border2)",border:"none",color:"var(--text)",
                     borderRadius:4,width:22,height:22,fontSize:14,lineHeight:1}}>−</button>
                 <span style={{fontSize:14,fontWeight:800,color:"var(--accent)",minWidth:24,textAlign:"center"}}>{cfg[key]}</span>
-                <button className="btn" onClick={()=>set(key,Math.min(51,cfg[key]+1))} disabled={disabled}
+                <button className="btn" onClick={()=>set(key,Math.min(cqMax,cfg[key]+1))} disabled={disabled}
                   style={{background:"var(--border2)",border:"none",color:"var(--text)",
                     borderRadius:4,width:22,height:22,fontSize:14,lineHeight:1}}>+</button>
               </div>
@@ -1037,7 +1053,7 @@ function ActiveSlots({slots, totalConversoes}) {
           </div>
           <ProgressBar pct={slot.progress||0} glow height={6}/>
           <div style={{display:"flex",justifyContent:"space-between",marginTop:5}}>
-            <span style={{fontSize:9,color:"var(--muted)"}}>CQ {slot.cq}</span>
+            <span style={{fontSize:9,color:"var(--muted)"}}>{GPU_CQ_LABEL} {slot.cq}</span>
             <span style={{fontSize:10,color:"var(--accent)",fontWeight:800}}>{slot.progress||0}%</span>
           </div>
         </div>
@@ -1182,7 +1198,7 @@ function FileList({files, filter, setFilter}) {
                   {f.size?(f.size/1048576).toFixed(1)+" MB":""}
                 </span>
               )}
-              <span style={{color:"var(--muted2)",fontSize:9}}>CQ{f.cq||"?"}</span>
+              <span style={{color:"var(--muted2)",fontSize:9}}>{GPU_CQ_LABEL}{f.cq||"?"}</span>
             </div>
           </div>
         ))}
@@ -1598,7 +1614,7 @@ function PresetCard({ preset, isActive, lang, onApply, onEdit, onDelete, t }) {
   const f = preset.fields;
   const encoderTag = f.encoder === "cpu"
     ? `CPU ${f.cpuPreset} • CRF ${f.cqHD}`
-    : `NVENC ${f.preset} • CQ ${f.cqHD}`;
+    : f.encoder === "videotoolbox" ? `Apple • Q ${f.cqHD}` : `NVENC ${f.preset} • CQ ${f.cqHD}`;
   const resTag = f.outputRes !== "original" ? ` + ${f.outputRes}` : "";
 
   const borderColor = isActive ? "var(--accent)" : (preset.builtin ? "var(--border2)" : "var(--accent2)33");
@@ -1659,7 +1675,7 @@ function LangRoot() {
 
 function App() {
   const { t, lang, setLang } = useT();
-  const [cfg,       setCfg]      = useState({gpu:0,preset:"p6",jobs:2,cqHD:28,cqSD:26,deletarOriginal:false,profile:"anime",encoder:"nvenc",cpuPreset:"medium",outputRes:"original"});
+  const [cfg,       setCfg]      = useState({gpu:0,preset:"p6",jobs:2,cqHD:28,cqSD:26,deletarOriginal:false,profile:"anime",encoder:GPU_ENCODER,cpuPreset:"medium",outputRes:"original"});
   const [folder,    setFolder]   = useState(null);
   const [outputFolder, setOutputFolder] = useState(null);
   const [files,     setFiles]    = useState([]);
@@ -1913,7 +1929,7 @@ function handleOpenSaveModal() {
 
         <div style={{flex:1}}/>
 
-        <div style={{display:"flex",alignItems:"center",gap:12,WebkitAppRegion:"no-drag",marginRight:250}}>
+        <div style={{display:"flex",alignItems:"center",gap:12,WebkitAppRegion:"no-drag",marginRight:IS_MAC?0:250}}>
           <div style={{width:7,height:7,borderRadius:"50%",
             background:running?"var(--green)":scanning?"var(--yellow)":"var(--muted)",
             boxShadow:running?"0 0 8px var(--green)":"none",

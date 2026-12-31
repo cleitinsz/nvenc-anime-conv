@@ -6,6 +6,7 @@
   "scripts": {
     "start": "electron .",
     "build": "electron-builder --win --x64",
+    "build:mac": "electron-builder --mac --arm64",
     "test": "jest",
     "test:watch": "jest --watch",
     "test:cover": "jest --coverage"
@@ -13,12 +14,19 @@
   "build": {
     "appId": "com.nvenc.anime",
     "productName": "NVENC Anime Converter",
+    "afterPack": "./scripts/adhoc-sign.js",
     "win": {
       "target": [
         "nsis",
         "portable"
       ],
       "icon": "icon.ico"
+    },
+    "mac": {
+      "target": [
+        "dmg"
+      ],
+      "category": "public.app-category.video"
     },
     "nsis": {
       "oneClick": false,
@@ -32,7 +40,7 @@
     ]
   },
   "devDependencies": {
-    "electron": "^31.0.0",
+    "electron": "^45.8.3",
     "electron-builder": "^24.0.0",
     "jest": "^30.3.0"
   }

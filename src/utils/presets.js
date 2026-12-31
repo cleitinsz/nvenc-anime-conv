@@ -1,3 +1,5 @@
+const { adaptEncoderFields } = require("./encoders");
+
 const PRESET_FIELDS = [
   "profile", "encoder", "outputRes", "cqHD", "cqSD",
   "preset", "cpuPreset", "jobs", "sufixo",
@@ -85,6 +87,21 @@ const BUILTIN_PRESETS = [
               jobs: 2, sufixo: "_mobile" } },
 ];
 
+/**
+ * Presets prontos com o encoder de GPU deste sistema.
+ * @param {"nvenc"|"videotoolbox"} gpuEncoder
+ */
+function builtinPresetsFor(gpuEncoder) {
+  if (gpuEncoder === "nvenc") return BUILTIN_PRESETS;
+  const rename = (texts) => Object.fromEntries(
+    Object.entries(texts).map(([lang, s]) => [lang, s.replace("NVENC", "VideoToolbox")]));
+  return BUILTIN_PRESETS.map(p => ({
+    ...p,
+    description: rename(p.description),
+    fields: adaptEncoderFields(p.fields, gpuEncoder),
+  }));
+}
+
 function applyPreset(preset, currentConfig) {
   return { ...currentConfig, ...preset.fields };
 }
@@ -120,4 +137,4 @@ function getLocaleField(preset, field, lang) {
   return "";
 }
 
-module.exports = { PRESET_FIELDS, BUILTIN_PRESETS, applyPreset, isPresetActive, findActivePreset, generateCustomId, getLocaleField };
+module.exports = { PRESET_FIELDS, BUILTIN_PRESETS, builtinPresetsFor, applyPreset, isPresetActive, findActivePreset, generateCustomId, getLocaleField };

@@ -9,7 +9,7 @@
 //  [STAB] Detecta saídas incompletas no scan (< 1 MB ou duração ≠ fonte)
 //  [STAB] Retry de erros sem reiniciar sessão
 //  [FEAT] Config persistida entre sessões (JSON em userData)
-//  [FEAT] Notificação nativa Windows ao concluir
+//  [FEAT] Notificação nativa ao concluir
 // ============================================================
 
 const { app, BrowserWindow, ipcMain, dialog, shell, Notification } = require("electron");
@@ -24,7 +24,14 @@ const { buildArgs, buildPreviewArgs, PROFILE_ENCODE, SCALE_FILTER, buildVF } = r
 const { postProcess }               = require("./src/utils/postProcess");
 const { removePartialOutput, isOutputComplete, parseOutputDuration } = require("./src/utils/partialOutput");
 const { canReveal }                 = require("./src/utils/revealPath");
-const { BUILTIN_PRESETS, PRESET_FIELDS, findActivePreset, applyPreset, generateCustomId } = require("./src/utils/presets");
+const { gpuEncoderFor, adaptEncoderFields } = require("./src/utils/encoders");
+const { resolveBinary, canRun }     = require("./src/utils/ffmpegBinary");
+const { isAppleDouble, isWritableTarget } = require("./src/utils/scanRules");
+const { builtinPresetsFor, PRESET_FIELDS, findActivePreset, applyPreset, generateCustomId } = require("./src/utils/presets");
+
+const IS_MAC          = process.platform === "darwin";
+const GPU_ENCODER     = gpuEncoderFor(process.platform);
+const BUILTIN_PRESETS = builtinPresetsFor(GPU_ENCODER);
 
 // ============================================================
 //  CONFIG PERSISTIDA  [FEAT]
@@ -41,13 +48,18 @@ const LOG_STRINGS = {
     slotFailed:  (id, name, code)  => `[Slot ${id}] FALHA: ${name} | ExitCode ${code}`,
     slotCause:   (err)             => `  CAUSA: ${err}`,
     sessionDone: (done, errs, gb, min) => `=== Concluído | Convertidos: ${done} | Erros: ${errs} | Ganho: ${gb} GB | Tempo: ${min}min ===`,
-    starting:    (n, jobs, gpu, preset) => `Iniciando | ${n} arquivos | ${jobs} jobs | GPU ${gpu} | Preset ${preset}`,
+    starting:    (n, jobs, enc)    => `Iniciando | ${n} arquivos | ${jobs} jobs | ${enc}`,
     retrying:    (n)              => `Retentando ${n} arquivo(s) com erro...`,
     stopped:     ()               => "Conversão interrompida pelo usuário.",
     slotQuarantine: (id, name, reason) => `[Slot ${id}] QUARENTENA: ${name} | razão: ${reason}`,
     slotNoGain:     (id, name, mbOrig) => `[Slot ${id}] SEM GANHO: ${name} (${mbOrig}MB → sem redução)`,
     slotRetry:      (id, name, reason) => `[Slot ${id}] Erro transitório (${reason}). Re-enfileirando...`,
     partialDiscarded: (name)           => `Saída incompleta descartada, vai reconverter: ${name}`,
+    readOnlyTarget: (dir)              => `Sem permissão de gravação em: ${dir}. Escolha outra pasta de saída.`,
+    ffmpegMissing:  (names)            => `${names} não encontrado`,
+    ffmpegMissingHelp: (mac)           => mac
+      ? "Instale pelo Terminal com:\n\nbrew install ffmpeg\n\nDepois, escaneie a pasta novamente."
+      : "Instale o ffmpeg (https://ffmpeg.org/download.html), coloque-o no PATH e reabra o app.",
   },
   en: {
     slotStart:   (id, name, h, enc) => `[Slot ${id}] Starting: ${name} | ${h}p ${enc}`,
@@ -57,13 +69,18 @@ const LOG_STRINGS = {
     slotFailed:  (id, name, code)  => `[Slot ${id}] FAILED: ${name} | ExitCode ${code}`,
     slotCause:   (err)             => `  REASON: ${err}`,
     sessionDone: (done, errs, gb, min) => `=== Done | Converted: ${done} | Errors: ${errs} | Saved: ${gb} GB | Time: ${min}min ===`,
-    starting:    (n, jobs, gpu, preset) => `Starting | ${n} files | ${jobs} jobs | GPU ${gpu} | Preset ${preset}`,
+    starting:    (n, jobs, enc)    => `Starting | ${n} files | ${jobs} jobs | ${enc}`,
     retrying:    (n)              => `Retrying ${n} file(s) with errors...`,
     stopped:     ()               => "Conversion stopped by user.",
     slotQuarantine: (id, name, reason) => `[Slot ${id}] QUARANTINE: ${name} | reason: ${reason}`,
     slotNoGain:     (id, name, mbOrig) => `[Slot ${id}] NO GAIN: ${name} (${mbOrig}MB → no reduction)`,
     slotRetry:      (id, name, reason) => `[Slot ${id}] Transient error (${reason}). Re-queueing...`,
     partialDiscarded: (name)           => `Incomplete output discarded, will re-convert: ${name}`,
+    readOnlyTarget: (dir)              => `Cannot write to: ${dir}. Choose another output folder.`,
+    ffmpegMissing:  (names)            => `${names} not found`,
+    ffmpegMissingHelp: (mac)           => mac
+      ? "Install it from Terminal with:\n\nbrew install ffmpeg\n\nThen scan the folder again."
+      : "Install ffmpeg (https://ffmpeg.org/download.html), add it to PATH and reopen the app.",
   },
 };
 
@@ -83,11 +100,12 @@ function loadConfig() {
     lang: "ptBR",
     customPresets: [],
   };
-  try {
-    return { ...defaults, ...JSON.parse(fs.readFileSync(CONFIG_PATH, "utf8")) };
-  } catch {
-    return defaults;
-  }
+  let cfg = defaults;
+  try { cfg = { ...defaults, ...JSON.parse(fs.readFileSync(CONFIG_PATH, "utf8")) }; } catch {}
+  return {
+    ...adaptEncoderFields(cfg, GPU_ENCODER),
+    customPresets: (cfg.customPresets || []).map(p => ({ ...p, fields: adaptEncoderFields(p.fields, GPU_ENCODER) })),
+  };
 }
 
 function saveConfig(cfg) {
@@ -121,7 +139,10 @@ app.whenReady().then(() => {
     width: 1280, height: 800, minWidth: 960, minHeight: 600,
     backgroundColor: "#0a0e14",
     titleBarStyle:   "hidden",
-    titleBarOverlay: { color: "#0d1220", symbolColor: "#4a6080", height: 40 },
+    // macOS desenha os próprios botões à esquerda; o overlay é dos botões do Windows
+    ...(IS_MAC
+      ? { trafficLightPosition: { x: 16, y: 15 } }
+      : { titleBarOverlay: { color: "#0d1220", symbolColor: "#4a6080", height: 40 } }),
     webPreferences: {
       preload:          path.join(__dirname, "preload.js"),
       contextIsolation: true,
@@ -132,9 +153,30 @@ app.whenReady().then(() => {
   mainWindow.webContents.on("did-finish-load", () => {
     emitConfigLoaded();
   });
+  ensureFfmpeg();
 });
 
 app.on("window-all-closed", () => { killAllJobs(); app.quit(); });
+// Cmd+Q no macOS encerra sem passar por window-all-closed
+app.on("will-quit", () => killAllJobs());
+
+// ============================================================
+//  FFMPEG / FFPROBE — localização e checagem
+// ============================================================
+
+const bin = (name) => resolveBinary(name, { env: process.env, platform: process.platform, fs, path });
+
+// Confere os dois binários; se faltar algum, avisa como instalar.
+async function ensureFfmpeg() {
+  const names   = ["ffmpeg", "ffprobe"];
+  const ok      = await Promise.all(names.map(n => canRun(bin(n), cp.spawn)));
+  const missing = names.filter((_, i) => !ok[i]);
+  if (missing.length === 0) return true;
+  const message = L.ffmpegMissing(missing.join(" + "));
+  log("ERRO", message);
+  if (mainWindow) dialog.showMessageBox(mainWindow, { type: "error", message, detail: L.ffmpegMissingHelp(IS_MAC) });
+  return false;
+}
 
 // ============================================================
 //  FFPROBE — 1 CHAMADA POR ARQUIVO  [PERF]
@@ -145,7 +187,7 @@ app.on("window-all-closed", () => { killAllJobs(); app.quit(); });
 
 function ffprobeAll(filePath) {
   return new Promise((resolve) => {
-    const proc = cp.spawn("ffprobe", [
+    const proc = cp.spawn(bin("ffprobe"), [
       "-v", "error",
       "-select_streams", "v:0",
       "-show_entries", "stream=codec_name,height:format=duration,bit_rate",
@@ -155,6 +197,7 @@ function ffprobeAll(filePath) {
 
     let out = "";
     proc.stdout.on("data", d => out += d);
+    proc.on("error", () => resolve({ codec: "", height: 720, duracao: 0, bitrate: 0 }));
     proc.on("close", () => {
       try {
         const j = JSON.parse(out);
@@ -175,7 +218,7 @@ function ffprobeAll(filePath) {
 // Ver parseOutputDuration: o format=duration de um MKV truncado mente.
 function ffprobeOutputDuration(filePath) {
   return new Promise((resolve) => {
-    const proc = cp.spawn("ffprobe", [
+    const proc = cp.spawn(bin("ffprobe"), [
       "-v", "error",
       "-select_streams", "v:0",
       "-show_entries", "stream_tags=DURATION",
@@ -226,21 +269,18 @@ ipcMain.handle("select-output-folder", async () => {
   return result.filePaths[0];
 });
 
-// resolveSaida — único ponto de decisão do caminho de saída
+// resolveSaida — único ponto de decisão do caminho de saída (a pasta só é criada no startSlot)
 // "same"    → mesma pasta do arquivo fonte
 // "encoded" → subpasta "encoded" dentro da pasta do arquivo
 // "custom"  → pasta escolhida pelo usuário (preserva estrutura relativa à raiz)
 function resolveSaida(file, rootFolder) {
   const nome = file.base + config.sufixo + ".mkv";
   if (config.outputMode === "encoded") {
-    const dir = path.join(file.dir, "encoded");
-    fs.mkdirSync(dir, { recursive: true });
-    return path.join(dir, nome);
+    return path.join(file.dir, "encoded", nome);
   }
   if (config.outputMode === "custom" && config.outputFolder) {
     const rel    = path.relative(rootFolder, file.dir);
     const outDir = rel ? path.join(config.outputFolder, rel) : config.outputFolder;
-    fs.mkdirSync(outDir, { recursive: true });
     return path.join(outDir, nome);
   }
   return path.join(file.dir, nome); // "same" ou fallback
@@ -250,11 +290,12 @@ function resolveSaida(file, rootFolder) {
 //  IPC — scan
 // ============================================================
 
-// Pasta do último scan: limita o que o renderer pode revelar no Explorer
+// Pasta do último scan: limita o que o renderer pode revelar no Explorer/Finder
 let scanRoot = null;
 
 ipcMain.handle("scan-folder", async (_, folderPath) => {
   scanRoot = folderPath;
+  if (!(await ensureFfmpeg())) return [];
   const exts   = ["mkv","mp4","avi","mov"];
   const sufixo = config.sufixo;
   const raw    = [];
@@ -269,7 +310,7 @@ ipcMain.handle("scan-folder", async (_, folderPath) => {
         if (e.name === "_quarantine") continue;  // pular pasta de quarentena
         walk(full); continue;
       }
-      if (!e.isFile()) continue;
+      if (!e.isFile() || isAppleDouble(e.name)) continue;
       const ext  = path.extname(e.name).slice(1).toLowerCase();
       const base = path.basename(e.name, "." + ext);
       if (!exts.includes(ext))   continue;
@@ -340,6 +381,14 @@ ipcMain.handle("scan-folder", async (_, folderPath) => {
       const cq = meta.height >= 1000 ? config.cqHD : config.cqSD;
       result.push({ ...f, status: "queue", saida, ...meta, cq });
     }
+  }
+
+  const targets  = [...new Set(result.filter(f => f.status === "queue").map(f => path.dirname(f.saida)))];
+  const readOnly = targets.find(dir => !isWritableTarget(dir, fs, path));
+  if (readOnly) {
+    const message = L.readOnlyTarget(readOnly);
+    log("ERRO", message);
+    dialog.showMessageBox(mainWindow, { type: "warning", message });
   }
 
   return result;
@@ -434,18 +483,30 @@ function killAllJobs() {
 
 // ── Perfis / args ffmpeg → src/utils/ffmpegArgs.js ───────────
 
+function sessionEncoderLabel() {
+  if (config.encoder === "cpu")          return `CPU | Preset ${config.cpuPreset}`;
+  if (config.encoder === "videotoolbox") return "GPU Apple";
+  return `GPU ${config.gpu} | Preset ${config.preset}`;
+}
+
 function startSlot(slotId, item) {
   const progressFile = path.join(os.tmpdir(), `nvenc_s${slotId}_${Date.now()}.tmp`);
   item.progressFile  = progressFile;
 
   const qual    = item.height >= 1000 ? config.cqHD : config.cqSD;
-  const encLabel = config.encoder === "cpu"
-    ? `CPU x265 CRF${qual} [${config.cpuPreset}]`
-    : `GPU NVENC CQ${qual} [${config.preset}]`;
+  const encLabel = {
+    cpu:          `CPU x265 CRF${qual} [${config.cpuPreset}]`,
+    videotoolbox: `GPU Apple Q${qual}`,
+  }[config.encoder] ?? `GPU NVENC CQ${qual} [${config.preset}]`;
   log("INFO", L.slotStart(slotId, item.name, item.height, encLabel));
 
-  const proc = cp.spawn("ffmpeg", buildArgs(item, config), { stdio: ["ignore", "ignore", "pipe"] });
+  // Falhou (disco somente leitura)? O ffmpeg falha em seguida e o erro segue o fluxo normal
+  try { fs.mkdirSync(path.dirname(item.saida), { recursive: true }); } catch {}
+
+  const proc = cp.spawn(bin("ffmpeg"), buildArgs(item, config), { stdio: ["ignore", "ignore", "pipe"] });
   let stderr = "";
+  // Sem listener, ENOENT derruba o app. O "close" vem em seguida e conta o erro
+  proc.on("error", err => { stderr += `\n${err.message}`; });
   proc.stderr.on("data", d => { stderr += d; });
 
   slots[slotId] = { proc, item, getStderr: () => stderr, progressFile, inicio: Date.now(), slotId, id: ++totalJobs };
@@ -584,7 +645,7 @@ function finishSession() {
     quarantineFirstPath: quarantineFirstPath,
   });
 
-  // [FEAT] Notificação nativa Windows
+  // [FEAT] Notificação nativa
   if (Notification.isSupported()) {
     new Notification({
       title: "NVENC Anime — Concluído ✓",
@@ -707,7 +768,7 @@ ipcMain.on("start-conversion", (_, files) => {
   statsAntes = statsDepois = 0;
   quarantineCount = noGainCount = retryCount = 0;
   quarantineFirstPath = null;
-  log("INFO", L.starting(queue.length, config.jobs, config.gpu, config.preset));
+  log("INFO", L.starting(queue.length, config.jobs, sessionEncoderLabel()));
   fillSlots();
   pollInterval = setInterval(pollProgress, 800);
 });
@@ -749,6 +810,16 @@ ipcMain.on("reveal-file", (_, p) => { if (canReveal(p, scanRoot, fs, path)) shel
 
 const PREVIEW_TMP = os.tmpdir();
 
+function runFfmpeg(args) {
+  return new Promise((resolve, reject) => {
+    const proc = cp.spawn(bin("ffmpeg"), args, { stdio: ["ignore", "ignore", "pipe"] });
+    let stderr = "";
+    proc.stderr.on("data", d => { stderr += d; });
+    proc.on("error", reject);
+    proc.on("close", code => code === 0 ? resolve() : reject(new Error(stderr.slice(-200))));
+  });
+}
+
 ipcMain.handle("preview-generate", async (event, { fullPath, timestampPct, config: previewConfig }) => {
   const id       = Date.now();
   const origPath = path.join(PREVIEW_TMP, `preview_orig_${id}.png`);
@@ -766,19 +837,7 @@ ipcMain.handle("preview-generate", async (event, { fullPath, timestampPct, confi
 
     sendProgress("Extraindo frame original...", 10);
 
-    await new Promise((resolve, reject) => {
-      const args = [
-        "-ss", String(timestampSec),
-        "-i", fullPath,
-        "-vframes", "1",
-        "-q:v", "2",
-        origPath
-      ];
-      const proc = cp.spawn("ffmpeg", args, { stdio: ["ignore", "pipe", "pipe"] });
-      let stderr = "";
-      proc.stderr.on("data", d => { stderr += d; });
-      proc.on("close", code => code === 0 ? resolve() : reject(new Error(stderr.slice(-200))) );
-    });
+    await runFfmpeg(["-ss", String(timestampSec), "-i", fullPath, "-vframes", "1", "-q:v", "2", origPath]);
 
     sendProgress("Gerando excerpt (10s)...", 30);
 
@@ -789,22 +848,11 @@ ipcMain.handle("preview-generate", async (event, { fullPath, timestampPct, confi
       { startSec: timestampSec, durationSec: 10, out: excerptPath },
     );
 
-    await new Promise((resolve, reject) => {
-      const proc = cp.spawn("ffmpeg", excerptArgs, { stdio: ["ignore", "pipe", "pipe"] });
-      let stderr = "";
-      proc.stderr.on("data", d => { stderr += d; });
-      proc.on("close", code => code === 0 ? resolve() : reject(new Error(stderr.slice(-200))) );
-    });
+    await runFfmpeg(excerptArgs);
 
     sendProgress("Extraindo frame convertido...", 70);
 
-    await new Promise((resolve, reject) => {
-      const args = ["-ss", "0", "-i", excerptPath, "-vframes", "1", "-q:v", "2", convPath];
-      const proc = cp.spawn("ffmpeg", args, { stdio: ["ignore", "pipe", "pipe"] });
-      let stderr = "";
-      proc.stderr.on("data", d => { stderr += d; });
-      proc.on("close", code => code === 0 ? resolve() : reject(new Error(stderr.slice(-200))) );
-    });
+    await runFfmpeg(["-ss", "0", "-i", excerptPath, "-vframes", "1", "-q:v", "2", convPath]);
 
     sendProgress("Enviando frames...", 90);
 

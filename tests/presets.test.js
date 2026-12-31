@@ -156,3 +156,23 @@ describe("getLocaleField", () => {
     expect(getLocaleField(p, "name", "jp")).toBe("やあ");
   });
 });
+
+const { builtinPresetsFor } = require("../src/utils/presets");
+
+describe("builtinPresetsFor", () => {
+  test("no Windows devolve os presets originais", () => {
+    expect(builtinPresetsFor("nvenc")).toEqual(BUILTIN_PRESETS);
+  });
+
+  test("no Mac nenhum preset usa nem cita NVENC", () => {
+    const presets = builtinPresetsFor("videotoolbox");
+    expect(presets.map(p => p.id)).toEqual(BUILTIN_PRESETS.map(p => p.id));
+    expect(JSON.stringify(presets)).not.toMatch(/nvenc/i);
+  });
+
+  test("no Mac o preset de GPU tem qualidade convertida e o de CPU não muda", () => {
+    const byId = Object.fromEntries(builtinPresetsFor("videotoolbox").map(p => [p.id, p]));
+    expect(byId["builtin:anime-1080p"].fields).toMatchObject({ encoder: "videotoolbox", cqHD: 65, cqSD: 68 });
+    expect(byId["builtin:anime-archive"].fields).toMatchObject({ encoder: "cpu", cqHD: 20, cqSD: 18 });
+  });
+});

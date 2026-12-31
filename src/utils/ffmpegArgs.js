@@ -76,6 +76,27 @@ function videoArgsGPU(item, config) {
 }
 
 /**
+ * Filtro + codificação do vídeo via GPU Apple (VideoToolbox).
+ * Aqui cqHD/cqSD estão na escala do -q:v (1–100, maior = melhor).
+ * @param {object} item - precisa de height (qualidade por resolução)
+ * @param {object} config
+ * @returns {string[]}
+ */
+function videoArgsVT(item, config) {
+  const prof = PROFILE_ENCODE[config.profile] ?? PROFILE_ENCODE.anime;
+  const q    = item.height >= 1000 ? config.cqHD : config.cqSD;
+  const vf   = buildVF(prof.vf, config);
+
+  return [
+    ...(vf ? ["-vf", vf] : []),
+    "-c:v", "hevc_videotoolbox",
+    "-q:v", String(q),
+    "-spatial_aq", "1",
+    "-profile:v", "main10", "-pix_fmt", "p010le",
+  ];
+}
+
+/**
  * Filtro + codificação do vídeo via CPU libx265.
  * @param {object} item - precisa de height (CRF por resolução)
  * @param {object} config
@@ -109,7 +130,26 @@ function buildArgsGPU(item, config) {
     "-i", item.fullPath, "-map", "0:v:0", "-map", "0:a:0?", "-map", "0:s?",
     ...videoArgsGPU(item, config),
     "-c:a", "copy", "-c:s", "copy", "-tag:v", "hvc1", "-ignore_unknown",
-    "-vsync", "0",
+    "-fps_mode", "passthrough",
+    "-progress", item.progressFile,
+    item.saida,
+  ];
+}
+
+/**
+ * Monta os argumentos ffmpeg para encode via GPU Apple (VideoToolbox).
+ * @param {object} item
+ * @param {object} config
+ * @returns {string[]}
+ */
+function buildArgsVT(item, config) {
+  return [
+    "-y",
+    "-i", item.fullPath,
+    "-map", "0:v:0", "-map", "0:a:0?", "-map", "0:s?",
+    ...videoArgsVT(item, config),
+    "-c:a", "copy", "-c:s", "copy", "-tag:v", "hvc1", "-ignore_unknown",
+    "-fps_mode", "passthrough",
     "-progress", item.progressFile,
     item.saida,
   ];
@@ -141,25 +181,27 @@ function buildArgsCPU(item, config) {
  * @returns {string[]}
  */
 function buildPreviewArgs(item, config, { startSec, durationSec, out }) {
-  const gpu = config.encoder !== "cpu";
+  const videoArgs = { cpu: videoArgsCPU, videotoolbox: videoArgsVT }[config.encoder] ?? videoArgsGPU;
   return [
     "-y",
-    ...(gpu ? hwaccelArgs(config) : []),
+    ...(videoArgs === videoArgsGPU ? hwaccelArgs(config) : []),
     "-ss", String(startSec), "-i", item.fullPath, "-t", String(durationSec),
     "-map", "0:v:0",
-    ...(gpu ? videoArgsGPU(item, config) : videoArgsCPU(item, config)),
+    ...videoArgs(item, config),
     "-an", out,
   ];
 }
 
 /**
- * Seleciona GPU ou CPU conforme config.encoder.
+ * Seleciona NVENC, VideoToolbox ou CPU conforme config.encoder.
  * @param {object} item
  * @param {object} config
  * @returns {string[]}
  */
 function buildArgs(item, config) {
-  return config.encoder === "cpu" ? buildArgsCPU(item, config) : buildArgsGPU(item, config);
+  if (config.encoder === "cpu")          return buildArgsCPU(item, config);
+  if (config.encoder === "videotoolbox") return buildArgsVT(item, config);
+  return buildArgsGPU(item, config);
 }
 
-module.exports = { buildVF, buildArgsGPU, buildArgsCPU, buildArgs, buildPreviewArgs, PROFILE_ENCODE, SCALE_FILTER };
+module.exports = { buildVF, buildArgsGPU, buildArgsVT, buildArgsCPU, buildArgs, buildPreviewArgs, PROFILE_ENCODE, SCALE_FILTER };

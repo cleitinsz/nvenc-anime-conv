@@ -10,6 +10,7 @@ npm test                 # roda todos os testes (Jest)
 npm run test:watch       # modo watch — ideal para TDD
 npm run test:cover       # testes + relatório de cobertura
 npm run build            # gera instalador .exe em dist/
+npm run build:mac        # gera .dmg (Apple Silicon) em dist/
 ```
 
 **Rodar um arquivo de teste específico:**
@@ -19,8 +20,8 @@ npx jest tests/ffmpegArgs.test.js -t "buildVF"   # filtrar por nome de teste
 ```
 
 **Requisitos de sistema** (não instalados via npm):
-- `ffmpeg` e `ffprobe` no PATH
-- GPU NVIDIA com NVENC (GTX 900+ / RTX) — opcional, há fallback CPU
+- `ffmpeg` e `ffprobe` 5.1+ no PATH (no macOS, também procurados nas pastas do Homebrew/MacPorts)
+- Windows: GPU NVIDIA com NVENC (GTX 900+ / RTX); macOS: Apple Silicon (VideoToolbox) — opcional, há modo CPU
 
 ## Arquitetura
 
@@ -37,11 +38,14 @@ A lógica de negócio foi extraída de `main.js` para módulos em `src/utils/` p
 
 | Módulo | Conteúdo |
 |---|---|
-| `src/utils/ffmpegArgs.js` | `buildArgs`, `buildArgsGPU`, `buildArgsCPU`, `buildPreviewArgs`, `buildVF`, `PROFILE_ENCODE`, `SCALE_FILTER` — monta os argumentos CLI do ffmpeg. Recebe `config` como parâmetro explícito. Encode real e preview compartilham as opções de vídeo (`videoArgsGPU`/`videoArgsCPU`), para o preview mostrar o resultado real. |
+| `src/utils/ffmpegArgs.js` | `buildArgs`, `buildArgsGPU` (NVENC), `buildArgsVT` (VideoToolbox), `buildArgsCPU`, `buildPreviewArgs`, `buildVF`, `PROFILE_ENCODE`, `SCALE_FILTER` — monta os argumentos CLI do ffmpeg. Recebe `config` como parâmetro explícito. Encode real e preview compartilham as opções de vídeo (`videoArgsGPU`/`videoArgsVT`/`videoArgsCPU`), para o preview mostrar o resultado real. |
 | `src/utils/formatters.js` | `fmtBitrate` (formata kbps/Mbps), `runParallel` (pool async com concorrência limitada) |
 | `src/utils/progressParser.js` | `parseProgressFile` — lê o arquivo de progresso do ffmpeg. Aceita `fsModule` como parâmetro opcional para injeção em testes. |
 | `src/utils/partialOutput.js` | `removePartialOutput` (apaga a saída do slot morto no PARAR, depois do `close`, com retry em EBUSY), `isOutputComplete` e `parseOutputDuration` (scan: MKV sem a tag `DURATION` do stream está truncado — o `format=duration` de um MKV truncado repete a duração da fonte). |
 | `src/utils/revealPath.js` | `canReveal` — valida o caminho do "Abrir pasta": arquivo existente dentro da pasta do último scan. |
+| `src/utils/encoders.js` | `gpuEncoderFor(platform)` e `adaptEncoderFields` — troca `nvenc` ↔ `videotoolbox` conforme o sistema, convertendo a qualidade (CQ: menor = melhor; `-q:v`: maior = melhor). Aplicado a config, presets prontos e salvos. |
+| `src/utils/ffmpegBinary.js` | `resolveBinary` (localiza ffmpeg/ffprobe; app aberto pelo Finder não tem o PATH do shell) e `canRun`. |
+| `src/utils/scanRules.js` | `isAppleDouble` (ignora `._*`) e `isWritableTarget` (destino somente leitura). |
 
 `main.js` importa esses módulos e passa `config` explicitamente nos call sites. A variável `config` (estado do módulo) permanece em `main.js`.
 
@@ -67,7 +71,11 @@ Um `setInterval` de 800ms (`pollProgress`) lê o arquivo de progresso temporári
 **Argumentos GPU (`buildArgsGPU`):**
 - `-hwaccel cuda -hwaccel_output_format cuda` (só quando sem filtros)
 - `-map 0:v:0 -map 0:a:0? -map 0:s?` (áudio e legendas opcionais)
-- `-rc-lookahead 10`, `-vsync 0`
+- `-rc-lookahead 10`, `-fps_mode passthrough` (o `-vsync` não existe mais no ffmpeg 9)
+
+**Argumentos VideoToolbox (`buildArgsVT`, macOS):**
+- `-c:v hevc_videotoolbox -q:v N -spatial_aq 1`, Main 10
+- Sem presets p4–p7, índice de GPU nem `-hwaccel` (não trouxe ganho nas medições)
 
 **Argumentos CPU (`buildArgsCPU`):**
 - `-map 0:v:0 -map 0:a:0? -map 0:s?` (áudio e legendas opcionais)

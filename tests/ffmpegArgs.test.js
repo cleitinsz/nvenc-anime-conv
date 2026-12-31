@@ -296,3 +296,60 @@ describe.each([
     expect(args[args.length - 1]).toBe("/tmp/preview.mkv");
   });
 });
+
+// ──────────────────────────────────────────────
+//  VideoToolbox (macOS)
+// ──────────────────────────────────────────────
+
+const { buildArgsVT } = require("../src/utils/ffmpegArgs");
+
+describe("buildArgsVT", () => {
+  const vtConfig = { ...baseConfig, encoder: "videotoolbox", cqHD: 65, cqSD: 68 };
+  const after = (args, flag) => args[args.indexOf(flag) + 1];
+
+  test("usa hevc_videotoolbox em 10 bits", () => {
+    const args = buildArgsVT(makeItem(), vtConfig);
+    expect(after(args, "-c:v")).toBe("hevc_videotoolbox");
+    expect(after(args, "-profile:v")).toBe("main10");
+    expect(after(args, "-pix_fmt")).toBe("p010le");
+  });
+
+  test("qualidade por resolução via -q:v", () => {
+    expect(after(buildArgsVT(makeItem({ height: 1080 }), vtConfig), "-q:v")).toBe("65");
+    expect(after(buildArgsVT(makeItem({ height: 720 }),  vtConfig), "-q:v")).toBe("68");
+  });
+
+  test("não leva opções exclusivas do NVENC", () => {
+    const args = buildArgsVT(makeItem(), { ...vtConfig, profile: "liveaction" });
+    for (const opt of ["cuda", "-gpu", "-cq", "-rc", "-preset", "-aq-strength", "-rc-lookahead"]) {
+      expect(args).not.toContain(opt);
+    }
+  });
+
+  test("mantém filtros, streams opcionais e saída no fim", () => {
+    const item = makeItem();
+    const args = buildArgsVT(item, { ...vtConfig, outputRes: "720p" });
+    expect(after(args, "-vf")).toBe("scale=-2:720:flags=lanczos,hqdn3d=1.2:1.2:5:5,gradfun");
+    expect(mapsOf(args)).toEqual(["0:v:0", "0:a:0?", "0:s?"]);
+    expect(args[args.length - 1]).toBe(item.saida);
+  });
+
+  test("buildArgs delega para VideoToolbox", () => {
+    expect(buildArgs(makeItem(), vtConfig)).toEqual(buildArgsVT(makeItem(), vtConfig));
+  });
+
+  test("preview usa as mesmas opções de vídeo do encode real", () => {
+    const item = makeItem({ height: 1080 });
+    const preview = buildPreviewArgs(item, vtConfig, previewOpts);
+    expect(videoOpts(preview)).toEqual(videoOpts(buildArgsVT(item, vtConfig)));
+    expect(preview).not.toContain("cuda");
+  });
+});
+
+describe("sincronia de frames", () => {
+  test.each([["nvenc"], ["videotoolbox"]])("%s usa -fps_mode (o -vsync saiu do ffmpeg 9)", (encoder) => {
+    const args = buildArgs(makeItem(), { ...baseConfig, encoder });
+    expect(args).not.toContain("-vsync");
+    expect(args[args.indexOf("-fps_mode") + 1]).toBe("passthrough");
+  });
+});

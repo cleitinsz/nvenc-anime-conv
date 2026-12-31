@@ -625,13 +625,15 @@ function ComparisonSlider({ orig, conv, viewMode }) {
 // ── Componentes base ─────────────────────────────────────────
 
 function ProgressBar({ pct=0, color="var(--accent)", height=6, glow=false }) {
+  // color pode ser var(--x): concatenar alpha ("var(--x)55") gera CSS inválido e some com a barra
+  const faded = `color-mix(in srgb, ${color} 33%, transparent)`;
   return (
     <div style={{background:"#05090f",borderRadius:99,height,overflow:"hidden",width:"100%"}}>
       <div style={{
         width:`${Math.min(100,pct)}%`,height:"100%",borderRadius:99,
-        background:`linear-gradient(90deg,${color}55,${color})`,
+        background:`linear-gradient(90deg,${faded},${color})`,
         transition:"width .4s ease",
-        boxShadow:glow?`0 0 12px ${color}55`:"none",
+        boxShadow:glow?`0 0 12px ${faded}`:"none",
         animation:glow&&pct<100?"glow-bar 2s infinite":"none",
       }}/>
     </div>
